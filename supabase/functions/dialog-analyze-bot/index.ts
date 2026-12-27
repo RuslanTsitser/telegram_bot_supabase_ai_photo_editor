@@ -1,6 +1,6 @@
 console.log(`Function "dialog-analyze-bot" up and running!`);
 
-import { Bot, webhookCallback } from "https://deno.land/x/grammy@v1.8.3/mod.ts";
+import { Bot, webhookCallback } from "https://deno.land/x/grammy@v1.36.1/mod.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 
@@ -175,6 +175,30 @@ function buildMessageContent(
   return messageContent;
 }
 
+type SavedReaction = {
+  from: { id: number; first_name?: string; username?: string };
+  reactions: string[];
+  date: string;
+};
+
+// Возвращает сохранённое содержимое сообщения или null, если записи нет
+async function loadMessageContent(
+  chatId: number,
+  messageId: number,
+  botName: string,
+): Promise<Record<string, unknown> | null> {
+  const { data, error } = await supabase
+    .from("chat_messages")
+    .select("message_content")
+    .eq("chat_id", chatId)
+    .eq("message_id", messageId)
+    .eq("bot_name", botName)
+    .maybeSingle();
+
+  if (error) throw new Error(`Error loading chat message: ${error.message}`);
+  return data?.message_content ?? null;
+}
+
 bot.on("message", async (ctx) => {
   try {
     console.log("Received message event");
@@ -261,6 +285,12 @@ bot.on("edited_message", async (ctx) => {
       `Attempting to update edited message: chat_id=${chatId}, message_id=${messageId}, bot_name=${currentBotName}`,
     );
 
+    // Реакции приходят отдельным событием, поэтому при правке переносим их
+    const saved = await loadMessageContent(chatId, messageId, currentBotName);
+    if (saved?.reactions) {
+      messageContent.reactions = saved.reactions;
+    }
+
     // Обновляем отредактированное сообщение в таблице chat_messages
     const { data: updateData, error: updateError } = await supabase
       .from("chat_messages")
@@ -322,6 +352,73 @@ bot.on("edited_message", async (ctx) => {
       error: error instanceof Error ? error.message : String(error),
       stack: error instanceof Error ? error.stack : undefined,
       fullError: JSON.stringify(error, null, 2),
+    });
+  }
+});
+
+// Обработчик реакций. Telegram присылает их, только если бот — администратор
+// группы и "message_reaction" указан в allowed_updates вебхука.
+bot.on("message_reaction", async (ctx) => {
+  try {
+    const { chat, message_id: messageId, user, actor_chat: actorChat } =
+      ctx.messageReaction;
+    const authorId = user?.id ?? actorChat?.id;
+    if (authorId === undefined) return;
+
+    const me = await bot.api.getMe();
+    const currentBotName = `@${me.username || "dialog_analyze_bot"}`;
+
+    const content = await loadMessageContent(
+      chat.id,
+      messageId,
+      currentBotName,
+    );
+    if (!content) {
+      console.log(
+        `Reaction to unknown message: chat_id=${chat.id}, message_id=${messageId}`,
+      );
+      return;
+    }
+
+    // new_reaction — полный текущий набор реакций этого автора;
+    // пустой набор означает, что реакцию сняли
+    const reactions = ctx.messageReaction.new_reaction.map((reaction) => {
+      if (reaction.type === "emoji") return reaction.emoji as string;
+      if (reaction.type === "custom_emoji") {
+        return `custom:${reaction.custom_emoji_id}`;
+      }
+      return reaction.type;
+    });
+
+    const others = ((content.reactions ?? []) as SavedReaction[])
+      .filter((saved) => saved.from.id !== authorId);
+    if (reactions.length > 0) {
+      others.push({
+        from: {
+          id: authorId,
+          first_name: user?.first_name ?? actorChat?.title,
+          username: user?.username ?? actorChat?.username,
+        },
+        reactions,
+        date: new Date(ctx.messageReaction.date * 1000).toISOString(),
+      });
+    }
+
+    const { error } = await supabase
+      .from("chat_messages")
+      .update({ message_content: { ...content, reactions: others } })
+      .eq("chat_id", chat.id)
+      .eq("message_id", messageId)
+      .eq("bot_name", currentBotName);
+
+    if (error) throw new Error(`Error saving reactions: ${error.message}`);
+    console.log(
+      `Reactions saved: chat_id=${chat.id}, message_id=${messageId}, count=${others.length}`,
+    );
+  } catch (error) {
+    console.error("Error processing reaction:", {
+      error: error instanceof Error ? error.message : String(error),
+      stack: error instanceof Error ? error.stack : undefined,
     });
   }
 });

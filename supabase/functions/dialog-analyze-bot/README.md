@@ -41,8 +41,10 @@ bash scripts/set_dialog_analyze_bot_webhook.sh
 2. Установите вебхук через Telegram API:
 
 ```bash
-curl "https://api.telegram.org/bot<DIALOG_ANALYZE_BOT_TOKEN>/setWebhook?url=https://<PROJECT_URL>.supabase.co/functions/v1/dialog-analyze-bot?secret=<BOT_FUNCTION_SECRET>&allowed_updates=["message","edited_message"]"
+curl "https://api.telegram.org/bot<DIALOG_ANALYZE_BOT_TOKEN>/setWebhook?url=https://<PROJECT_URL>.supabase.co/functions/v1/dialog-analyze-bot?secret=<BOT_FUNCTION_SECRET>&allowed_updates=["message","edited_message","message_reaction"]"
 ```
+
+Чтобы бот получал реакции, сделайте его администратором группы: обычному участнику Telegram их не присылает. Реакции, поставленные раньше, получить нельзя.
 
 Замените:
 
@@ -119,9 +121,18 @@ curl "https://api.telegram.org/bot<DIALOG_ANALYZE_BOT_TOKEN>/deleteWebhook"
   },
   "date": "2025-01-15T10:30:00.000Z",
   "is_edited": true,
-  "edit_date": "2025-01-15T10:35:00.000Z"
+  "edit_date": "2025-01-15T10:35:00.000Z",
+  "reactions": [
+    {
+      "from": { "id": 123456789, "first_name": "Имя", "username": "username" },
+      "reactions": ["😎"],
+      "date": "2025-01-15T10:40:00.000Z"
+    }
+  ]
 }
 ```
+
+`reactions` — текущие реакции, по одной записи на автора. Снятая реакция удаляется. Реакции на сообщения, которых нет в таблице, не сохраняются.
 
 ## Примеры использования
 
